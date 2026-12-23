@@ -1,71 +1,102 @@
 
 using System;
+using System.IO;
 using System.Reflection;
 using BepInEx;
+using UnityEngine;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    [BepInPlugin(
+        "com.sanqiaixiayu.hs2.eventmapunlock",
+        "HS2 Event Map Unlock",
+        "2.4.0"
+    )]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
-        private const string PluginGuid =
-            "com.sanqiaixiayu.hs2.eventmapunlock";
+        private static readonly string TracePath =
+            Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                "HS2EMU_DIAG_TRACE.txt"
+            );
 
-        private const string PluginName =
-            "HS2 Event Map Unlock";
+        private bool _updated;
 
-        private const string PluginVersion = "2.3.0";
-
-        private bool _reported;
+        static EventMapUnlockPlugin()
+        {
+            Trace("STATIC_CTOR");
+        }
 
         private void Awake()
         {
-            Report("AWAKE");
+            Trace("AWAKE");
+
+            try
+            {
+                Logger.LogInfo("[HS2EMU_DIAG_240] AWAKE");
+                Debug.Log("[HS2EMU_DIAG_240] AWAKE");
+            }
+            catch (Exception ex)
+            {
+                Trace("AWAKE_LOG_EXCEPTION " + ex);
+            }
         }
 
         private void OnEnable()
         {
-            Report("ON_ENABLE");
+            Trace("ON_ENABLE");
         }
 
         private void Start()
         {
-            Report("START");
+            Trace("START");
         }
 
         private void Update()
         {
-            if (_reported) return;
+            if (_updated) return;
 
-            _reported = true;
-            Report("FIRST_UPDATE");
+            _updated = true;
+            Trace("FIRST_UPDATE");
         }
 
         private void OnDestroy()
         {
-            Report("ON_DESTROY");
+            Trace("ON_DESTROY");
         }
 
-        private void Report(string stage)
+        private static void Trace(string message)
         {
             try
             {
-                Logger.LogInfo(
-                    "[HS2EMU_DIAG_230] " + stage +
-                    " | assembly=" +
-                    Assembly.GetExecutingAssembly().FullName +
-                    " | type=" + GetType().FullName +
+                string line =
+                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                    " | " + message +
                     " | process=" +
                     System.Diagnostics.Process
                         .GetCurrentProcess().ProcessName +
-                    " | unityObject=" + (this != null)
-                );
+                    " | assembly=" +
+                    Assembly.GetExecutingAssembly().Location +
+                    Environment.NewLine;
+
+                File.AppendAllText(TracePath, line);
             }
             catch (Exception ex)
             {
-                Logger.LogError(
-                    "[HS2EMU_DIAG_230] LOG_FAILURE " + ex
-                );
+                try
+                {
+                    File.AppendAllText(
+                        Path.Combine(
+                            Path.GetTempPath(),
+                            "HS2EMU_DIAG_TRACE.txt"
+                        ),
+                        message + " | FILE_ERROR=" + ex +
+                        Environment.NewLine
+                    );
+                }
+                catch
+                {
+                }
             }
         }
     }
