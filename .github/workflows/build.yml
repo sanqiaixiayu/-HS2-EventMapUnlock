@@ -13,15 +13,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET
+      - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
 
-      - name: Install official BepInEx templates
-        run: dotnet new install BepInEx.Templates --nuget-source https://nuget.bepinex.dev/v3/index.json
+      - name: Install BepInEx templates
+        run: dotnet new install BepInEx.Templates::2.0.0-be.4 --nuget-source https://nuget.bepinex.dev/v3/index.json
 
-      - name: Generate project
+      - name: Generate BepInEx 5 project
         run: dotnet new bepinex5plugin -n HS2.EventMapUnlock -T netstandard2.0 -U 2018.4.11
 
       - name: Add plugin source
@@ -39,3 +39,4 @@ jobs:
           name: HS2-EventMapUnlock-DLL
           path: HS2.EventMapUnlock/bin/Release/netstandard2.0/HS2.EventMapUnlock.dll
           if-no-files-found: error
+
