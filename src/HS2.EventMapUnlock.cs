@@ -1,85 +1,50 @@
 
 using System;
 using System.IO;
-using System.Reflection;
+using System.Runtime.CompilerServices;
 using BepInEx;
 using UnityEngine;
 
+namespace System.Runtime.CompilerServices
+{
+    [AttributeUsage(AttributeTargets.Method)]
+    internal sealed class ModuleInitializerAttribute : Attribute
+    {
+    }
+}
+
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin(
-        "com.sanqiaixiayu.hs2.eventmapunlock",
-        "HS2 Event Map Unlock",
-        "2.4.0"
-    )]
-    public sealed class EventMapUnlockPlugin : BaseUnityPlugin
+    internal static class ModuleProbe
     {
-        private static readonly string TracePath =
-            Path.Combine(
-                AppDomain.CurrentDomain.BaseDirectory,
-                "HS2EMU_DIAG_TRACE.txt"
-            );
-
-        private bool _updated;
-
-        static EventMapUnlockPlugin()
+        [ModuleInitializer]
+        internal static void Initialize()
         {
-            Trace("STATIC_CTOR");
+            WriteTrace("MODULE_INITIALIZER");
         }
 
-        private void Awake()
+        internal static void WriteTrace(string stage)
         {
-            Trace("AWAKE");
+            string line =
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
+                " | " + stage +
+                " | process=" +
+                System.Diagnostics.Process.GetCurrentProcess().ProcessName +
+                " | assembly=" +
+                typeof(ModuleProbe).Assembly.FullName +
+                " | location=" +
+                typeof(ModuleProbe).Assembly.Location +
+                Environment.NewLine;
 
             try
             {
-                Logger.LogInfo("[HS2EMU_DIAG_240] AWAKE");
-                Debug.Log("[HS2EMU_DIAG_240] AWAKE");
-            }
-            catch (Exception ex)
-            {
-                Trace("AWAKE_LOG_EXCEPTION " + ex);
-            }
-        }
-
-        private void OnEnable()
-        {
-            Trace("ON_ENABLE");
-        }
-
-        private void Start()
-        {
-            Trace("START");
-        }
-
-        private void Update()
-        {
-            if (_updated) return;
-
-            _updated = true;
-            Trace("FIRST_UPDATE");
-        }
-
-        private void OnDestroy()
-        {
-            Trace("ON_DESTROY");
-        }
-
-        private static void Trace(string message)
-        {
-            try
-            {
-                string line =
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") +
-                    " | " + message +
-                    " | process=" +
-                    System.Diagnostics.Process
-                        .GetCurrentProcess().ProcessName +
-                    " | assembly=" +
-                    Assembly.GetExecutingAssembly().Location +
-                    Environment.NewLine;
-
-                File.AppendAllText(TracePath, line);
+                File.AppendAllText(
+                    Path.Combine(
+                        AppDomain.CurrentDomain.BaseDirectory,
+                        "HS2EMU_DIAG_TRACE.txt"
+                    ),
+                    line
+                );
             }
             catch (Exception ex)
             {
@@ -90,14 +55,37 @@ namespace HS2EventMapUnlock
                             Path.GetTempPath(),
                             "HS2EMU_DIAG_TRACE.txt"
                         ),
-                        message + " | FILE_ERROR=" + ex +
+                        line + " | ROOT_WRITE_ERROR=" + ex +
                         Environment.NewLine
                     );
                 }
-                catch
-                {
-                }
+                catch { }
             }
+        }
+    }
+
+    [BepInPlugin(
+        "com.sanqiaixiayu.hs2.eventmapunlock",
+        "HS2 Event Map Unlock",
+        "2.5.0"
+    )]
+    public sealed class EventMapUnlockPlugin : BaseUnityPlugin
+    {
+        private void Awake()
+        {
+            ModuleProbe.WriteTrace("AWAKE");
+            Logger.LogInfo("[HS2EMU_DIAG_250] AWAKE");
+            Debug.Log("[HS2EMU_DIAG_250] AWAKE");
+        }
+
+        private void OnEnable()
+        {
+            ModuleProbe.WriteTrace("ON_ENABLE");
+        }
+
+        private void Start()
+        {
+            ModuleProbe.WriteTrace("START");
         }
     }
 }
