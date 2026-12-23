@@ -1,0 +1,28 @@
+
+name: Build HS2 EventMapUnlock
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build
+        run: dotnet build HS2.EventMapUnlock.csproj -c Release
+
+      - name: Upload DLL
+        uses: actions/upload-artifact@v4
+        with:
+          name: HS2-EventMapUnlock
+          path: bin/Release/netstandard2.0/HS2.EventMapUnlock.dll
