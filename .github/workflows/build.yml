@@ -21,8 +21,44 @@ jobs:
       - name: Install BepInEx templates
         run: dotnet new install BepInEx.Templates::2.0.0-be.4 --nuget-source https://nuget.bepinex.dev/v3/index.json
 
+      - name: Download BepInEx 5.4.23.2
+        run: |
+          curl -fL --retry 3 \
+            https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip \
+            -o BepInEx.zip
+          unzip -q BepInEx.zip -d bepinex-ref
+          test -f bepinex-ref/BepInEx/core/BepInEx.dll
+
       - name: Generate BepInEx 5 project
         run: dotnet new bepinex5plugin -n HS2.EventMapUnlock -T netstandard2.0 -U 2018.4.11
+
+      - name: Replace old BepInEx references
+        run: |
+          python3 - <<'PY'
+          import glob
+          import xml.etree.ElementTree as ET
+
+          project = "HS2.EventMapUnlock/HS2.EventMapUnlock.csproj"
+          tree = ET.parse(project)
+          root = tree.getroot()
+
+          for group in root.findall("ItemGroup"):
+              for item in list(group):
+                  if item.tag.endswith("PackageReference"):
+                      package = item.attrib.get("Include", "")
+                      if package.startswith("BepInEx.") and package != "BepInEx.Analyzers":
+                          group.remove(item)
+
+          refs = ET.SubElement(root, "ItemGroup")
+
+          for path in sorted(glob.glob("bepinex-ref/BepInEx/core/*.dll")):
+              name = path.rsplit("/", 1)[-1][:-4]
+              ref = ET.SubElement(refs, "Reference", Include=name)
+              ET.SubElement(ref, "HintPath").text = "../" + path
+              ET.SubElement(ref, "Private").text = "false"
+
+          tree.write(project, encoding="utf-8", xml_declaration=True)
+          PY
 
       - name: Add plugin source
         run: cp src/HS2.EventMapUnlock.cs HS2.EventMapUnlock/Plugin.cs
@@ -39,4 +75,3 @@ jobs:
           name: HS2-EventMapUnlock-DLL
           path: HS2.EventMapUnlock/bin/Release/netstandard2.0/HS2.EventMapUnlock.dll
           if-no-files-found: error
-
