@@ -18,11 +18,24 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      - name: Install official BepInEx templates
+        run: dotnet new install BepInEx.Templates --nuget-source https://nuget.bepinex.dev/v3/index.json
+
+      - name: Generate project
+        run: dotnet new bepinex5plugin -n HS2.EventMapUnlock -T netstandard2.0 -U 2018.4.11
+
+      - name: Add plugin source
+        run: cp src/HS2.EventMapUnlock.cs HS2.EventMapUnlock/Plugin.cs
+
+      - name: Restore
+        run: dotnet restore HS2.EventMapUnlock/HS2.EventMapUnlock.csproj --source https://api.nuget.org/v3/index.json --source https://nuget.bepinex.dev/v3/index.json
+
       - name: Build
-        run: dotnet build HS2.EventMapUnlock.csproj -c Release
+        run: dotnet build HS2.EventMapUnlock/HS2.EventMapUnlock.csproj -c Release --no-restore
 
       - name: Upload DLL
         uses: actions/upload-artifact@v4
         with:
-          name: HS2-EventMapUnlock
-          path: bin/Release/netstandard2.0/HS2.EventMapUnlock.dll
+          name: HS2-EventMapUnlock-DLL
+          path: HS2.EventMapUnlock/bin/Release/netstandard2.0/HS2.EventMapUnlock.dll
+          if-no-files-found: error
