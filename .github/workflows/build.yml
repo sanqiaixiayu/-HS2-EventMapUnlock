@@ -31,12 +31,10 @@ jobs:
       - name: 下载 Unity 2018.4.11 引用程序集
         run: |
           curl -fL --retry 3 https://unity.bepinex.dev/libraries/2018.4.11.zip -o UnityEngine.zip
-          mkdir -p unity-ref refs
-          unzip -q UnityEngine.zip -d unity-ref
-          UNITY_CORE="$(find unity-ref -type f -name UnityEngine.CoreModule.dll -print -quit)"
-          test -n "$UNITY_CORE"
-          chmod u+r "$UNITY_CORE"
-          install -m 0644 "$UNITY_CORE" refs/UnityEngine.CoreModule.dll
+          mkdir -p refs
+          UNITY_CORE_ENTRY="$(unzip -Z1 UnityEngine.zip | grep -m1 -E '(^|/)UnityEngine.CoreModule.dll$')"
+          test -n "$UNITY_CORE_ENTRY"
+          unzip -p UnityEngine.zip "$UNITY_CORE_ENTRY" > refs/UnityEngine.CoreModule.dll
           test -s refs/UnityEngine.CoreModule.dll
 
       - name: 还原 NuGet 依赖
