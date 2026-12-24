@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock Inspector", "3.3.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock Inspector", "3.4.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
@@ -19,7 +19,7 @@ namespace HS2EventMapUnlock
         private void Start()
         {
             Instance = this;
-            Log("START 3.3.0; event-index correction and runtime event-rule inspection; target callback remains blocked for diagnosis.");
+            Log("START 3.4.0; reads Manager.Game event dictionary and probes GetGeneralEventNo without changing game state; target callback remains blocked.");
             try
             {
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
@@ -111,8 +111,6 @@ namespace HS2EventMapUnlock
                 Log("CALLBACK_CLOSURE_FIELDS " + DescribeAllFields(__instance));
                 Log("CALLBACK_UI " + DescribeFields(ui, "lm", "scrollCtrl"));
                 Log("LOBBY_MANAGER " + DescribeObject(lm));
-                Log("LOBBY_INFO_EVENT_CONTENT_DIC " + DescribeValue(Read(lm, "infoEventContentDic")));
-                Log("LOBBY_GO_TO_FEMALE_MAPS " + DescribeValue(Read(lm, "goToFemaleMaps")));
                 Log("SELECTED_SCROLLDATA " + DescribeFields(selected, "index", "isEnable", "isLock", "info"));
                 Log("SELECTED_MAPINFO " + DescribeFields(info, "No", "AssetBundleName", "AssetName", "ThumbnailAsset"));
 
@@ -129,12 +127,17 @@ namespace HS2EventMapUnlock
                 Log("GAME_STATE " + DescribeFields(game, "eventNo", "mapNo", "peepKind", "isConciergeAngry", "heroineList"));
                 Log("HSCENE_STATE " + DescribeFields(hscene, "mapID", "females", "pngFemales", "pngMale", "pngMaleSecond"));
 
+                object eventContentDic = Read(game, "infoEventContentDic");
+                Log("GAME_INFO_EVENT_CONTENT_DIC " + DescribeValue(eventContentDic));
+                DumpTargetEventMappings(eventContentDic, 24);
+
                 object heroine0 = GetItem(heroines, 0);
                 object gameInfo2 = InvokeGetter(heroine0, "get_gameinfo2");
                 if (gameInfo2 == null) gameInfo2 = Read(heroine0, "gameinfo2");
                 Log("FIRST_HEROINE " + DescribeHeroine(heroine0));
                 Log("FIRST_HEROINE_GAMEINFO2 " + DescribeFields(gameInfo2, "hCount", "escapeFlag", "nowDrawState", "isVirgin", "isAnalVirgin"));
-                Log("CALLBACK_NOTE runtime arrays are inspected as one-dimensional arrays; callback IL and event-rule methods are emitted separately for verification.");
+                ProbeGeneralEventNumbers(gameInfo2);
+                Log("CALLBACK_NOTE GetGeneralEventNo probes are read-only; the original callback remains blocked and no game state is modified.");
                 return false;
             }
             catch (Exception e)
@@ -145,6 +148,108 @@ namespace HS2EventMapUnlock
         }
 
         private static bool IsTarget(int id) { return Array.IndexOf(TargetMaps, id) >= 0; }
+
+        private static bool ContainsInt(object value, int wanted)
+        {
+            try
+            {
+                Array array = value as Array;
+                if (array != null)
+                {
+                    for (int i = 0; i < array.Length; i++)
+                        if (Convert.ToInt32(array.GetValue(i)) == wanted) return true;
+                    return false;
+                }
+                IList list = value as IList;
+                if (list != null)
+                {
+                    for (int i = 0; i < list.Count; i++)
+                        if (Convert.ToInt32(list[i]) == wanted) return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        // The event dictionary belongs to Manager.Game, not LobbySceneManager.
+        // Print event 24 and every event whose goToFemaleMaps includes one of the four target maps.
+        private static void DumpTargetEventMappings(object dictionary, int currentEventNo)
+        {
+            try
+            {
+                IDictionary map = dictionary as IDictionary;
+                if (map == null)
+                {
+                    Log("GAME_EVENT_MAPPING_ERROR dictionary is null or does not implement IDictionary");
+                    return;
+                }
+
+                Log("GAME_EVENT_MAPPING_COUNT " + map.Count);
+                foreach (DictionaryEntry entry in map)
+                {
+                    int eventId = ToInt(entry.Key, -1);
+                    object param = entry.Value;
+                    object allowedMaps = Read(param, "goToFemaleMaps");
+                    bool relevant = eventId == currentEventNo;
+                    for (int i = 0; i < TargetMaps.Length && !relevant; i++)
+                        relevant = ContainsInt(allowedMaps, TargetMaps[i]);
+
+                    if (relevant)
+                    {
+                        Log("GAME_EVENT_MAPPING eventNo=" + eventId +
+                            " currentEvent=" + (eventId == currentEventNo) +
+                            " goToFemaleMaps=" + DescribeValue(allowedMaps) +
+                            " param=" + DescribeFields(param, "No", "Name", "Title", "EventName", "goToFemaleMaps"));
+                    }
+                }
+            }
+            catch (Exception e) { Log("GAME_EVENT_MAPPING_ERROR " + e); }
+        }
+
+        // GetGeneralEventNo is called with the heroine's existing gameinfo2 and each map ID.
+        // The method is inspected and invoked only for its return value; no game fields are written.
+        private static void ProbeGeneralEventNumbers(object gameInfo2)
+        {
+            try
+            {
+                if (gameInfo2 == null)
+                {
+                    Log("GENERAL_EVENT_PROBE_SKIPPED gameinfo2 is null");
+                    return;
+                }
+
+                Type calcType = AccessTools.TypeByName("HS2.GlobalHS2Calc");
+                MethodInfo method = calcType == null ? null :
+                    AccessTools.Method(calcType, "GetGeneralEventNo", new Type[] { gameInfo2.GetType(), typeof(int) });
+                if (method == null)
+                {
+                    Log("GENERAL_EVENT_PROBE_METHOD_NOT_FOUND");
+                    return;
+                }
+
+                int[] mapIds = { 4, 100, 101, 102, 103 };
+                for (int i = 0; i < mapIds.Length; i++)
+                {
+                    try
+                    {
+                        object target = method.IsStatic ? null : GetSingleton(method.DeclaringType.FullName);
+                        if (!method.IsStatic && target == null)
+                        {
+                            Log("GENERAL_EVENT_PROBE mapNo=" + mapIds[i] + " skipped: instance unavailable");
+                            continue;
+                        }
+                        object result = method.Invoke(target, new object[] { gameInfo2, mapIds[i] });
+                        Log("GENERAL_EVENT_PROBE mapNo=" + mapIds[i] + " result=" + DescribeValue(result));
+                    }
+                    catch (Exception e)
+                    {
+                        Exception inner = e is TargetInvocationException && e.InnerException != null ? e.InnerException : e;
+                        Log("GENERAL_EVENT_PROBE mapNo=" + mapIds[i] + " ERROR " + inner.GetType().FullName + ": " + inner.Message);
+                    }
+                }
+            }
+            catch (Exception e) { Log("GENERAL_EVENT_PROBE_ERROR " + e); }
+        }
 
         private static object GetSingleton(string typeName)
         {
@@ -513,7 +618,7 @@ namespace HS2EventMapUnlock
 
         private static void Log(string message)
         {
-            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_330] " + message);
+            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_340] " + message);
         }
     }
 }
