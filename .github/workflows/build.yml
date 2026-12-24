@@ -1,19 +1,25 @@
-name: Build HS2 EventMapUnlock
+name: 构建 HS2 EventMapUnlock
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET 8
+        uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
-      - name: Download BepInEx 5.4.23.2
+
+      - name: 下载 BepInEx 5.4.23.2
         run: |
           curl -fL --retry 3 https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.2/BepInEx_win_x64_5.4.23.2.zip -o BepInEx.zip
           mkdir -p refs/BepInEx
@@ -21,23 +27,31 @@ jobs:
           unzip -p BepInEx.zip BepInEx/core/0Harmony.dll > refs/BepInEx/0Harmony.dll
           test -s refs/BepInEx/BepInEx.dll
           test -s refs/BepInEx/0Harmony.dll
-      - name: Download Unity 2018.4.11 references
+
+      - name: 下载 Unity 2018.4.11 引用程序集
         run: |
           curl -fL --retry 3 https://unity.bepinex.dev/libraries/2018.4.11.zip -o UnityEngine.zip
-          mkdir unity-ref
+          mkdir -p unity-ref refs
           unzip -q UnityEngine.zip -d unity-ref
           UNITY_CORE="$(find unity-ref -type f -name UnityEngine.CoreModule.dll -print -quit)"
           test -n "$UNITY_CORE"
-          cp "$UNITY_CORE" refs/UnityEngine.CoreModule.dll
-      - name: Restore
+          chmod u+r "$UNITY_CORE"
+          install -m 0644 "$UNITY_CORE" refs/UnityEngine.CoreModule.dll
+          test -s refs/UnityEngine.CoreModule.dll
+
+      - name: 还原 NuGet 依赖
         run: dotnet restore HS2.EventMapUnlock.csproj --source https://api.nuget.org/v3/index.json
-      - name: Build
+
+      - name: 编译插件
         run: dotnet build HS2.EventMapUnlock.csproj -c Release --no-restore
-      - name: Verify
+
+      - name: 检查生成文件
         run: |
           test -s bin/Release/net40/HS2.EventMapUnlock.dll
           sha256sum bin/Release/net40/HS2.EventMapUnlock.dll
-      - uses: actions/upload-artifact@v4
+
+      - name: 上传 DLL 构建产物
+        uses: actions/upload-artifact@v4
         with:
           name: HS2-EventMapUnlock-DLL
           path: bin/Release/net40/HS2.EventMapUnlock.dll
