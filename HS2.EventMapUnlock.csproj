@@ -8,7 +8,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <Deterministic>true</Deterministic>
     <DebugType>none</DebugType>
-    <OutputPath>bin/Release/net40/</OutputPath>
+    <OutputPath>bin/Release/</OutputPath>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="src/HS2.EventMapUnlock.cs" />
