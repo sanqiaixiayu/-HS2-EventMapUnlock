@@ -24,10 +24,11 @@ namespace HS2EventMapUnlock
             Logger.LogInfo("[HS2EMU_260] Start reached; installing map patches.");
             try
             {
-                Type rowType = AccessTools.TypeByName("HS2.LobbyMapSelectInfoComponent");
-                Type controllerType = AccessTools.TypeByName("HS2.LobbyMapSelectInfoScrollController");
-                if (rowType == null) throw new TypeLoadException("LobbyMapSelectInfoComponent not found.");
-                if (controllerType == null) throw new TypeLoadException("LobbyMapSelectInfoScrollController not found.");
+                // Assembly-CSharp types are in the global namespace in this game build.
+                Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
+                Type controllerType = AccessTools.TypeByName("LobbyMapSelectInfoScrollController");
+                if (rowType == null) throw new TypeLoadException("LobbyMapSelectInfoComponent was not found.");
+                if (controllerType == null) throw new TypeLoadException("LobbyMapSelectInfoScrollController was not found.");
 
                 MethodInfo setData = AccessTools.Method(rowType, "SetData");
                 MethodInfo snapChanged = AccessTools.Method(controllerType, "OnSnapTargetChanged");
