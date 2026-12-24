@@ -32,10 +32,14 @@ jobs:
         run: |
           curl -fL --retry 3 https://unity.bepinex.dev/libraries/2018.4.11.zip -o UnityEngine.zip
           mkdir -p refs
-          UNITY_CORE_ENTRY="$(unzip -Z1 UnityEngine.zip | grep -m1 -E '(^|/)UnityEngine.CoreModule.dll$')"
-          test -n "$UNITY_CORE_ENTRY"
-          unzip -p UnityEngine.zip "$UNITY_CORE_ENTRY" > refs/UnityEngine.CoreModule.dll
+          CORE_ENTRY="$(unzip -Z1 UnityEngine.zip | grep -m1 -E '(^|/)UnityEngine.CoreModule.dll$')"
+          LEGACY_ENTRY="$(unzip -Z1 UnityEngine.zip | grep -m1 -E '(^|/)UnityEngine.dll$')"
+          test -n "$CORE_ENTRY"
+          test -n "$LEGACY_ENTRY"
+          unzip -p UnityEngine.zip "$CORE_ENTRY" > refs/UnityEngine.CoreModule.dll
+          unzip -p UnityEngine.zip "$LEGACY_ENTRY" > refs/UnityEngine.dll
           test -s refs/UnityEngine.CoreModule.dll
+          test -s refs/UnityEngine.dll
 
       - name: 还原 NuGet 依赖
         run: dotnet restore HS2.EventMapUnlock.csproj --source https://api.nuget.org/v3/index.json
