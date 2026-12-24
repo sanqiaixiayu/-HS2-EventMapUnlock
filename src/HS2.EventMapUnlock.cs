@@ -6,25 +6,23 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "2.6.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "2.7.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
-        // Candidate IDs from the recovered 2.0.0 implementation; verify via runtime logs.
+        // Keep the previous candidates for now; this build is intended to identify
+        // the actual runtime IDs and the selected row's associated map data.
         private static readonly int[] TargetMapIds = { 50, 51, 52, 53 };
         private static readonly HashSet<int> LoggedRows = new HashSet<int>();
-        private static readonly HashSet<int> LoggedSelections = new HashSet<int>();
         private static EventMapUnlockPlugin Instance;
         private Harmony _harmony;
 
-        // DHH_AI4.dll uses Start() as its observed Unity lifecycle entry point.
         private void Start()
         {
             Instance = this;
-            Logger.LogInfo("[HS2EMU_260] Start reached; installing map patches.");
+            Logger.LogInfo("[HS2EMU_270] Start reached; installing diagnostic map patches.");
             try
             {
-                // Assembly-CSharp types are in the global namespace in this game build.
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
                 Type controllerType = AccessTools.TypeByName("LobbyMapSelectInfoScrollController");
                 if (rowType == null) throw new TypeLoadException("LobbyMapSelectInfoComponent was not found.");
@@ -49,13 +47,13 @@ namespace HS2EventMapUnlock
 
                 _harmony.Patch(setData, prefix: new HarmonyMethod(prefix));
                 _harmony.Patch(snapChanged, postfix: new HarmonyMethod(postfix));
-                Logger.LogInfo("[HS2EMU_260] PATCH_OK SetData=" + setData);
-                Logger.LogInfo("[HS2EMU_260] PATCH_OK OnSnapTargetChanged=" + snapChanged);
-                Logger.LogInfo("[HS2EMU_260] Candidate IDs: 50, 51, 52, 53; original event-start callback untouched.");
+                Logger.LogInfo("[HS2EMU_270] PATCH_OK SetData=" + setData);
+                Logger.LogInfo("[HS2EMU_270] PATCH_OK OnSnapTargetChanged=" + snapChanged);
+                Logger.LogInfo("[HS2EMU_270] Diagnostic mode: every selection is logged; candidate IDs 50, 51, 52, 53 are still provisional.");
             }
             catch (Exception ex)
             {
-                Logger.LogError("[HS2EMU_260] PATCH_INSTALL_FAILED " + ex);
+                Logger.LogError("[HS2EMU_270] PATCH_INSTALL_FAILED " + ex);
                 if (_harmony != null) { _harmony.UnpatchSelf(); _harmony = null; }
             }
         }
@@ -67,7 +65,7 @@ namespace HS2EventMapUnlock
         }
 
         // SetData(index, isFreeH, ScrollData, onClickAction): __2 is ScrollData.
-        private static void SetDataPrefix(object __2)
+        private static void SetDataPrefix(object __0, object __1, object __2)
         {
             try
             {
@@ -75,43 +73,56 @@ namespace HS2EventMapUnlock
                 if (!TryGetMapId(__2, out id)) return;
 
                 if (LoggedRows.Add(id) && Instance != null)
-                    Instance.Logger.LogInfo("[HS2EMU_260] MAP_ROW id=" + id +
+                {
+                    Instance.Logger.LogInfo("[HS2EMU_270] MAP_ROW index=" + ValueText(__0) +
+                        " freeH=" + ValueText(__1) + " id=" + id +
                         " isEnable=" + ValueText(ReadMember(__2, "isEnable")) +
-                        " isLock=" + ValueText(ReadMember(__2, "isLock")));
+                        " isLock=" + ValueText(ReadMember(__2, "isLock")) +
+                        " info={" + DescribeObject(ReadMember(__2, "info")) + "}" +
+                        " rowData={" + DescribeObject(ReadMember(__2, "rowData")) + "}");
+                }
 
                 if (!IsTargetMap(id)) return;
                 bool enabled = SetBooleanMember(__2, "isEnable", true);
                 bool unlocked = SetBooleanMember(__2, "isLock", false);
                 if (Instance != null)
-                    Instance.Logger.LogInfo("[HS2EMU_260] MAP_ROW_PATCH id=" + id +
+                    Instance.Logger.LogInfo("[HS2EMU_270] MAP_ROW_PATCH id=" + id +
                         " enableSet=" + enabled + " lockSet=" + unlocked);
             }
             catch (Exception ex)
             {
-                if (Instance != null) Instance.Logger.LogError("[HS2EMU_260] SetData patch failed: " + ex);
+                if (Instance != null) Instance.Logger.LogError("[HS2EMU_270] SetData patch failed: " + ex);
             }
         }
 
-        private static void OnSnapTargetChangedPostfix(object __instance)
+        private static void OnSnapTargetChangedPostfix(object __instance, object __0, object __1)
         {
             try
             {
                 object selected = ReadMember(__instance, "selectInfo");
+                object info = ReadMember(selected, "info");
                 int id;
-                if (!TryGetMapId(selected, out id)) return;
-
-                if (LoggedSelections.Add(id) && Instance != null)
-                    Instance.Logger.LogInfo("[HS2EMU_260] SELECTED_MAP id=" + id);
-                if (!IsTargetMap(id)) return;
-
+                bool hasId = TryGetMapId(selected, out id);
                 object button = ReadMember(__instance, "btnStart");
+
+                if (Instance != null)
+                {
+                    Instance.Logger.LogInfo("[HS2EMU_270] SELECT_EVENT id=" +
+                        (hasId ? id.ToString() : "<unreadable>") +
+                        " itemArg={" + DescribeObject(__1) + "}" +
+                        " selected={" + DescribeObject(selected) + "}" +
+                        " info={" + DescribeObject(info) + "}" +
+                        " buttonInteractable=" + ValueText(ReadMember(button, "interactable")));
+                }
+
+                if (!hasId || !IsTargetMap(id)) return;
                 bool changed = button != null && SetBooleanMember(button, "interactable", true);
                 if (Instance != null)
-                    Instance.Logger.LogInfo("[HS2EMU_260] START_BUTTON id=" + id + " enabled=" + changed);
+                    Instance.Logger.LogInfo("[HS2EMU_270] START_BUTTON id=" + id + " enabled=" + changed);
             }
             catch (Exception ex)
             {
-                if (Instance != null) Instance.Logger.LogError("[HS2EMU_260] Snap patch failed: " + ex);
+                if (Instance != null) Instance.Logger.LogError("[HS2EMU_270] Snap diagnostic failed: " + ex);
             }
         }
 
@@ -151,6 +162,44 @@ namespace HS2EventMapUnlock
                 return true;
             }
             return false;
+        }
+
+        private static string DescribeObject(object instance)
+        {
+            if (instance == null) return "<null>";
+            Type type = instance.GetType();
+            List<string> values = new List<string>();
+            FieldInfo[] fields = type.GetFields(AccessTools.all);
+            for (int i = 0; i < fields.Length && values.Count < 24; i++)
+            {
+                if (fields[i].IsStatic) continue;
+                try
+                {
+                    object value = fields[i].GetValue(instance);
+                    if (IsSimple(value)) values.Add(fields[i].Name + "=" + ValueText(value));
+                }
+                catch { }
+            }
+
+            PropertyInfo[] properties = type.GetProperties(AccessTools.all);
+            for (int i = 0; i < properties.Length && values.Count < 32; i++)
+            {
+                if (properties[i].GetIndexParameters().Length != 0 || !properties[i].CanRead) continue;
+                try
+                {
+                    object value = properties[i].GetValue(instance, null);
+                    if (IsSimple(value)) values.Add(properties[i].Name + "=" + ValueText(value));
+                }
+                catch { }
+            }
+            return type.FullName + "; " + String.Join(", ", values.ToArray());
+        }
+
+        private static bool IsSimple(object value)
+        {
+            if (value == null) return true;
+            Type type = value.GetType();
+            return type.IsPrimitive || type.IsEnum || value is string || value is decimal;
         }
 
         private static bool IsTargetMap(int id)
