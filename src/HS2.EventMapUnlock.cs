@@ -2,12 +2,13 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Text;
 using BepInEx;
 using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock Diagnostic", "3.2.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock Inspector", "3.3.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
@@ -18,7 +19,7 @@ namespace HS2EventMapUnlock
         private void Start()
         {
             Instance = this;
-            Log("START 3.2.0; corrected LobbySceneManager lookup from callback closure; target callback remains blocked for diagnosis.");
+            Log("START 3.3.0; event-index correction and runtime event-rule inspection; target callback remains blocked for diagnosis.");
             try
             {
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
@@ -48,8 +49,11 @@ namespace HS2EventMapUnlock
                     {
                         harmony.Patch(callback, prefix: new HarmonyMethod(typeof(EventMapUnlockPlugin).GetMethod("StartCallbackPrefix", BindingFlags.Static | BindingFlags.NonPublic)));
                         Log("CALLBACK_PATCH_OK " + callback);
+                        DumpMethodDiagnostic(callback, "START_CALLBACK_IL");
                     }
                 }
+
+                ScanEventRuleMethods();
             }
             catch (Exception e) { Log("INIT_ERROR " + e); }
         }
@@ -107,6 +111,8 @@ namespace HS2EventMapUnlock
                 Log("CALLBACK_CLOSURE_FIELDS " + DescribeAllFields(__instance));
                 Log("CALLBACK_UI " + DescribeFields(ui, "lm", "scrollCtrl"));
                 Log("LOBBY_MANAGER " + DescribeObject(lm));
+                Log("LOBBY_INFO_EVENT_CONTENT_DIC " + DescribeValue(Read(lm, "infoEventContentDic")));
+                Log("LOBBY_GO_TO_FEMALE_MAPS " + DescribeValue(Read(lm, "goToFemaleMaps")));
                 Log("SELECTED_SCROLLDATA " + DescribeFields(selected, "index", "isEnable", "isLock", "info"));
                 Log("SELECTED_MAPINFO " + DescribeFields(info, "No", "AssetBundleName", "AssetName", "ThumbnailAsset"));
 
@@ -128,7 +134,7 @@ namespace HS2EventMapUnlock
                 if (gameInfo2 == null) gameInfo2 = Read(heroine0, "gameinfo2");
                 Log("FIRST_HEROINE " + DescribeHeroine(heroine0));
                 Log("FIRST_HEROINE_GAMEINFO2 " + DescribeFields(gameInfo2, "hCount", "escapeFlag", "nowDrawState", "isVirgin", "isAnalVirgin"));
-                Log("CALLBACK_NOTE eventNo is read from lm.eventNos[lm.heroineRommListIdx[0][0]]; GetGeneralEventNo is only used by the original callback when that value is -1.");
+                Log("CALLBACK_NOTE runtime arrays are inspected as one-dimensional arrays; callback IL and event-rule methods are emitted separately for verification.");
                 return false;
             }
             catch (Exception e)
@@ -174,19 +180,200 @@ namespace HS2EventMapUnlock
             catch { return null; }
         }
 
+        // In the inspected runtime, heroineRommListIdx is Int32[], not Int32[][].
+        // Its first value is the index used to read eventNos.
         private static string GetInitialEventNo(object eventNos, object roomIndexes)
         {
             try
             {
-                object firstRoom = GetItem(roomIndexes, 0);
-                object firstIndex = GetItem(firstRoom, 0);
-                if (firstIndex == null) return "<unavailable: first room index missing>";
-                int eventIndex = Convert.ToInt32(firstIndex);
+                object firstIndexValue = GetItem(roomIndexes, 0);
+                if (firstIndexValue == null) return "<unavailable: heroineRommListIdx[0] missing>";
+                int eventIndex = Convert.ToInt32(firstIndexValue);
+                if (eventIndex < 0) return "<no event slot: heroineRommListIdx[0]=" + eventIndex + ">";
                 object eventValue = GetItem(eventNos, eventIndex);
-                if (eventValue == null) return "<unavailable: event index=" + eventIndex + ">";
-                return Convert.ToString(eventValue) + " (eventNos[heroineRommListIdx[0][0]], index=" + eventIndex + ")";
+                if (eventValue == null) return "<eventNos index out of range: " + eventIndex + ">";
+                return Convert.ToString(eventValue) + " (eventNos[heroineRommListIdx[0]], index=" + eventIndex + ")";
             }
             catch (Exception e) { return "<error: " + e.Message + ">"; }
+        }
+
+        // Read-only inspection of the game's own event-selection implementation.
+        // No LobbySceneManager fields are changed by this diagnostic pass.
+        private void ScanEventRuleMethods()
+        {
+            try
+            {
+                Type gameType = AccessTools.TypeByName("Manager.Game");
+                if (gameType == null) throw new TypeLoadException("Manager.Game not found; cannot inspect Assembly-CSharp.");
+                Assembly asm = gameType.Assembly;
+                Type[] types;
+                try { types = asm.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types; }
+
+                int relevantMethods = 0;
+                int generalMethods = 0;
+                int mappingFields = 0;
+                List<FieldInfo> trackedFields = new List<FieldInfo>();
+                for (int i = 0; i < types.Length; i++)
+                {
+                    Type t = types[i];
+                    if (t == null) continue;
+                    string typeName = t.FullName ?? t.Name;
+                    bool lobbyManager = typeName == "Manager.LobbySceneManager" || typeName.EndsWith("LobbySceneManager", StringComparison.Ordinal);
+                    const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+                    FieldInfo[] fields;
+                    bool mappingOwner = false;
+                    try { fields = t.GetFields(flags); } catch { fields = new FieldInfo[0]; }
+                    for (int f = 0; f < fields.Length; f++)
+                    {
+                        string fn = fields[f].Name;
+                        if (fn.IndexOf("goToFemaleMaps", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("infoEventContentDic", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("eventNos", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            fn.IndexOf("heroineRommListIdx", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            mappingFields++;
+                            if (fn.IndexOf("goToFemaleMaps", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                fn.IndexOf("infoEventContentDic", StringComparison.OrdinalIgnoreCase) >= 0) mappingOwner = true;
+                            trackedFields.Add(fields[f]);
+                            object staticValue = null;
+                            if (fields[f].IsStatic) try { staticValue = fields[f].GetValue(null); } catch { }
+                            Log("EVENT_FIELD type=" + typeName + " field=" + fn + " fieldType=" + fields[f].FieldType.FullName +
+                                " token=0x" + fields[f].MetadataToken.ToString("X8") + (fields[f].IsStatic ? " staticValue=" + DescribeValue(staticValue) : ""));
+                        }
+                    }
+
+                    MethodInfo[] methods;
+                    try { methods = t.GetMethods(flags); } catch { continue; }
+                    for (int m = 0; m < methods.Length; m++)
+                    {
+                        MethodInfo method = methods[m];
+                        string mn = method.Name;
+                        bool general = mn.IndexOf("GetGeneralEventNo", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool relevantLobby = (lobbyManager || mappingOwner) &&
+                            (mn.IndexOf("Event", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             mn.IndexOf("Map", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             mn.IndexOf("Room", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             mn.IndexOf("Init", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             mn.IndexOf("Set", StringComparison.OrdinalIgnoreCase) >= 0);
+                        if (!general && !relevantLobby) continue;
+                        if (general) generalMethods++;
+                        if (relevantLobby) relevantMethods++;
+                        DumpMethodDiagnostic(method, general ? "GENERAL_EVENT_METHOD" : "LOBBY_EVENT_METHOD");
+                        if (general)
+                        {
+                            try
+                            {
+                                MethodInfo postfix = typeof(EventMapUnlockPlugin).GetMethod("GeneralEventPostfix", BindingFlags.Static | BindingFlags.NonPublic);
+                                harmony.Patch(method, postfix: new HarmonyMethod(postfix));
+                                Log("GENERAL_EVENT_PATCH_OK " + method);
+                            }
+                            catch (Exception patchError) { Log("GENERAL_EVENT_PATCH_FAIL " + method + " :: " + patchError.Message); }
+                        }
+                    }
+                }
+                ScanFieldReferences(types, trackedFields);
+                Log("EVENT_SCAN_SUMMARY relevantLobbyMethods=" + relevantMethods + " generalEventMethods=" + generalMethods + " matchingFields=" + mappingFields);
+            }
+            catch (Exception e) { Log("EVENT_SCAN_ERROR " + e); }
+        }
+
+        private static void ScanFieldReferences(Type[] types, List<FieldInfo> fields)
+        {
+            try
+            {
+                int references = 0;
+                for (int i = 0; i < types.Length; i++)
+                {
+                    Type t = types[i];
+                    if (t == null) continue;
+                    MethodInfo[] methods;
+                    try { methods = t.GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly); }
+                    catch { continue; }
+                    for (int m = 0; m < methods.Length; m++)
+                    {
+                        MethodInfo method = methods[m];
+                        MethodBody body;
+                        byte[] il;
+                        try { body = method.GetMethodBody(); il = body == null ? null : body.GetILAsByteArray(); }
+                        catch { continue; }
+                        if (il == null || il.Length < 4) continue;
+                        bool methodMatched = false;
+                        for (int f = 0; f < fields.Count; f++)
+                        {
+                            int token;
+                            try { token = fields[f].MetadataToken; } catch { continue; }
+                            if (!ContainsToken(il, token)) continue;
+                            references++;
+                            methodMatched = true;
+                            Log("EVENT_FIELD_TOKEN_MATCH field=" + fields[f].DeclaringType.FullName + "." + fields[f].Name +
+                                " method=" + method.DeclaringType.FullName + "." + method.Name + " signature=" + method);
+                        }
+                        if (methodMatched) DumpMethodDiagnostic(method, "EVENT_FIELD_ACCESS_METHOD");
+                    }
+                }
+                Log("EVENT_FIELD_REFERENCE_SUMMARY count=" + references);
+            }
+            catch (Exception e) { Log("EVENT_FIELD_REFERENCE_SCAN_ERROR " + e); }
+        }
+
+        private static bool ContainsToken(byte[] il, int token)
+        {
+            byte b0 = (byte)(token & 0xFF);
+            byte b1 = (byte)((token >> 8) & 0xFF);
+            byte b2 = (byte)((token >> 16) & 0xFF);
+            byte b3 = (byte)((token >> 24) & 0xFF);
+            for (int i = 0; i <= il.Length - 4; i++)
+                if (il[i] == b0 && il[i + 1] == b1 && il[i + 2] == b2 && il[i + 3] == b3)
+                    return true;
+            return false;
+        }
+
+        private static void GeneralEventPostfix(object[] __args, object __result, MethodBase __originalMethod)
+        {
+            try
+            {
+                List<string> args = new List<string>();
+                if (__args != null)
+                    for (int i = 0; i < __args.Length; i++)
+                        args.Add(i + "=" + DescribeValue(__args[i]));
+                Log("GENERAL_EVENT_CALL method=" + __originalMethod + " args=[" + string.Join(", ", args.ToArray()) + "] result=" + DescribeValue(__result));
+            }
+            catch (Exception e) { Log("GENERAL_EVENT_POSTFIX_ERROR " + e.Message); }
+        }
+
+        private static void DumpMethodDiagnostic(MethodInfo method, string tag)
+        {
+            try
+            {
+                MethodBody body = method.GetMethodBody();
+                byte[] il = body == null ? null : body.GetILAsByteArray();
+                string hex = "<no-body>";
+                if (il != null)
+                {
+                    int count = Math.Min(il.Length, 4096);
+                    StringBuilder b = new StringBuilder(count * 3);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (i > 0) b.Append(' ');
+                        b.Append(il[i].ToString("X2"));
+                    }
+                    if (il.Length > count) b.Append(" ... TRUNCATED totalBytes=").Append(il.Length);
+                    hex = b.ToString();
+                }
+                string locals = "[]";
+                if (body != null)
+                {
+                    List<string> localTypes = new List<string>();
+                    foreach (LocalVariableInfo local in body.LocalVariables)
+                        localTypes.Add(local.LocalIndex + ":" + local.LocalType.FullName);
+                    locals = "[" + string.Join(",", localTypes.ToArray()) + "]";
+                }
+                Log(tag + " signature=" + method + " declaringType=" + method.DeclaringType.FullName +
+                    " return=" + method.ReturnType.FullName + " locals=" + locals + " IL=" + hex);
+            }
+            catch (Exception e) { Log(tag + "_DUMP_ERROR method=" + method + " :: " + e.Message); }
         }
 
         private static string DescribeHeroineList(object value)
@@ -254,6 +441,18 @@ namespace HS2EventMapUnlock
         {
             if (value == null) return "null";
             if (value is string) return "\"" + value + "\"";
+            IDictionary dictionary = value as IDictionary;
+            if (dictionary != null)
+            {
+                List<string> entries = new List<string>();
+                int count = 0;
+                foreach (DictionaryEntry entry in dictionary)
+                {
+                    entries.Add(DescribeValue(entry.Key) + "=>" + DescribeValue(entry.Value));
+                    if (++count >= 40) { entries.Add("..."); break; }
+                }
+                return value.GetType().FullName + "{" + string.Join(",", entries.ToArray()) + "}";
+            }
             Array array = value as Array;
             if (array != null)
             {
@@ -314,7 +513,7 @@ namespace HS2EventMapUnlock
 
         private static void Log(string message)
         {
-            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_320] " + message);
+            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_330] " + message);
         }
     }
 }
