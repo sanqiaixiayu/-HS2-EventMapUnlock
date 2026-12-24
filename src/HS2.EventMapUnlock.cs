@@ -178,7 +178,7 @@ namespace HS2EventMapUnlock
                 if (il == null) { Log("IL <null>"); return; }
                 Log("IL_BYTES " + BitConverter.ToString(il));
                 Log("IL_DECODED " + DecodeIL(m, il));
-                LocalVariableInfo[] locals = body.LocalVariables;
+                LocalVariableInfo> locals = body.LocalVariables;
                 for (int i = 0; i < locals.Count; i++) Log("IL_LOCAL " + i + " " + locals[i].LocalType.FullName);
             }
             catch (Exception e) { Log("IL_ERROR " + e.Message); }
