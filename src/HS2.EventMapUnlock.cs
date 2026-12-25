@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.8.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.9.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
@@ -21,7 +21,7 @@ namespace HS2EventMapUnlock
         private void Start()
         {
             Instance = this;
-            Log("START 3.8.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
+            Log("START 3.9.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
             try
             {
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
@@ -120,6 +120,13 @@ namespace HS2EventMapUnlock
                 object eventNos = Read(lm, "eventNos");
                 object roomIndexes = Read(lm, "heroineRommListIdx");
                 object heroines = Read(lm, "heroines");
+
+                // Experimental runtime attempt: if the selected room points at -1, find
+                // exactly one eventNos entry whose goToFemaleMaps contains the selected map.
+                // Only the in-memory room index is changed; no save data or event dictionary is written.
+                object gameForSelection = GetSingleton("Manager.Game");
+                object eventDictionary = Read(gameForSelection, "infoEventContentDic");
+                TrySelectUniqueMappedEventSlot(mapNo, eventNos, roomIndexes, eventDictionary);
                 string initialEvent = GetInitialEventNo(eventNos, roomIndexes);
 
                 Log("TARGET_START_CALLBACK mapNo=" + mapNo);
@@ -189,6 +196,10 @@ namespace HS2EventMapUnlock
 
                 int eventToken = eventNosField.MetadataToken;
                 int roomToken = roomIndexesField.MetadataToken;
+                Log("EVENT_STATE_FIELDS eventNos=" + eventNosField.Name + " token=0x" + eventToken.ToString("X8") +
+                    " roomIndexes=" + roomIndexesField.Name + " token=0x" + roomToken.ToString("X8"));
+                PatchPropertySetter(scanType, "eventNos");
+                PatchPropertySetter(scanType, "heroineRommListIdx");
                 Assembly gameAssembly = scanType.Assembly;
                 Type[] types;
                 try { types = gameAssembly.GetTypes(); }
@@ -271,16 +282,124 @@ namespace HS2EventMapUnlock
             }
         }
 
+        // C# auto-properties store their values in compiler-generated backing fields.
+        // The public property is named eventNos, while the real field is <eventNos>k__BackingField.
         private static FieldInfo FindFieldInHierarchy(Type type, string fieldName)
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static |
                 BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            string backingName = "<" + fieldName + ">k__BackingField";
             for (Type t = type; t != null; t = t.BaseType)
             {
                 FieldInfo field = t.GetField(fieldName, flags);
                 if (field != null) return field;
+                field = t.GetField(backingName, flags);
+                if (field != null) return field;
             }
             return null;
+        }
+
+        private void PatchPropertySetter(Type type, string propertyName)
+        {
+            try
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static |
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                for (Type t = type; t != null; t = t.BaseType)
+                {
+                    PropertyInfo property = t.GetProperty(propertyName, flags);
+                    MethodInfo setter = property == null ? null : property.GetSetMethod(true);
+                    if (setter == null) continue;
+                    harmony.Patch(setter,
+                        postfix: new HarmonyMethod(typeof(EventMapUnlockPlugin).GetMethod("EventPropertySetterPostfix", BindingFlags.Static | BindingFlags.NonPublic)));
+                    Log("EVENT_PROPERTY_SETTER_HOOK property=" + propertyName + " setter=" + setter);
+                    return;
+                }
+                Log("EVENT_PROPERTY_SETTER_NOT_FOUND property=" + propertyName);
+            }
+            catch (Exception e) { Log("EVENT_PROPERTY_SETTER_ERROR property=" + propertyName + " error=" + e); }
+        }
+
+        private static void EventPropertySetterPostfix(object __instance, object __0, MethodBase __originalMethod)
+        {
+            try
+            {
+                Log("EVENT_PROPERTY_SETTER_CALLED method=" + __originalMethod +
+                    " value=" + DescribeValue(__0) +
+                    " eventNos=" + DescribeValue(Read(__instance, "eventNos")) +
+                    " heroineRommListIdx=" + DescribeValue(Read(__instance, "heroineRommListIdx")));
+            }
+            catch (Exception e) { Log("EVENT_PROPERTY_SETTER_LOG_ERROR " + e.Message); }
+        }
+
+        private static bool TryWriteItem(object collection, int index, int value)
+        {
+            try
+            {
+                Array array = collection as Array;
+                if (array != null && index >= 0 && index < array.Length)
+                {
+                    array.SetValue(Convert.ChangeType(value, array.GetType().GetElementType()), index);
+                    return true;
+                }
+                IList list = collection as IList;
+                if (list != null && index >= 0 && index < list.Count)
+                {
+                    list[index] = value;
+                    return true;
+                }
+            }
+            catch (Exception e) { Log("EVENT_SLOT_WRITE_ERROR " + e.Message); }
+            return false;
+        }
+
+        private static void TrySelectUniqueMappedEventSlot(int mapNo, object eventNos, object roomIndexes, object dictionary)
+        {
+            try
+            {
+                int currentIndex = ToInt(GetItem(roomIndexes, 0), -1);
+                int currentEvent = ToInt(GetItem(eventNos, currentIndex), -1);
+                Log("EVENT_SLOT_ATTEMPT_BEGIN mapNo=" + mapNo + " currentIndex=" + currentIndex +
+                    " currentEvent=" + currentEvent + " eventNos=" + DescribeValue(eventNos));
+                if (currentEvent >= 0)
+                {
+                    Log("EVENT_SLOT_ATTEMPT_SKIP selected slot already has eventNo=" + currentEvent);
+                    return;
+                }
+                IDictionary map = dictionary as IDictionary;
+                if (map == null)
+                {
+                    Log("EVENT_SLOT_ATTEMPT_SKIP event dictionary unavailable");
+                    return;
+                }
+                List<int> candidates = new List<int>();
+                List<int> candidateEvents = new List<int>();
+                int count = eventNos is Array ? ((Array)eventNos).Length : (eventNos is IList ? ((IList)eventNos).Count : 0);
+                for (int i = 0; i < count; i++)
+                {
+                    int eventNo = ToInt(GetItem(eventNos, i), -1);
+                    if (eventNo < 0) continue;
+                    object param = map.Contains(eventNo) ? map[eventNo] : null;
+                    object allowedMaps = Read(param, "goToFemaleMaps");
+                    if (ContainsInt(allowedMaps, mapNo))
+                    {
+                        candidates.Add(i);
+                        candidateEvents.Add(eventNo);
+                    }
+                }
+                Log("EVENT_SLOT_CANDIDATES mapNo=" + mapNo + " indexes=[" + string.Join(",", candidates.ToArray()) +
+                    "] eventNos=[" + string.Join(",", candidateEvents.ToArray()) + "]");
+                if (candidates.Count != 1)
+                {
+                    Log("EVENT_SLOT_ATTEMPT_SKIP candidateCount=" + candidates.Count + " (requires exactly one unambiguous mapped event)");
+                    return;
+                }
+                bool wrote = TryWriteItem(roomIndexes, 0, candidates[0]);
+                Log("EVENT_SLOT_ATTEMPT_RESULT mapNo=" + mapNo + " oldIndex=" + currentIndex +
+                    " newIndex=" + candidates[0] + " eventNo=" + candidateEvents[0] + " write=" + wrote +
+                    " updatedRoomIndexes=" + DescribeValue(roomIndexes));
+            }
+            catch (Exception e) { Log("EVENT_SLOT_ATTEMPT_ERROR " + e); }
         }
 
         private static bool ContainsMetadataToken(byte[] il, int token)
@@ -788,7 +907,7 @@ namespace HS2EventMapUnlock
 
         private static void Log(string message)
         {
-            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_380] " + message);
+            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_390] " + message);
         }
     }
 }
