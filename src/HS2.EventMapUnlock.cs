@@ -6,7 +6,7 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "4.0.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "4.1.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
@@ -17,7 +17,7 @@ namespace HS2EventMapUnlock
         private void Start()
         {
             Instance = this;
-            Log("START 4.0.0; safe direct event-slot override; no assembly scan or runtime method patching.");
+            Log("START 4.1.0; eventNos write index follows heroineRommListIdx[0].");
 
             try
             {
@@ -114,10 +114,9 @@ namespace HS2EventMapUnlock
             }
         }
 
-        // Experimental shortcut:
-        // keep the original selected heroine/room slot, but replace eventNos[0]
-        // with the known event number whose goToFemaleMaps includes this map.
-        // The game's original callback remains responsible for scene loading.
+        // The original game callback reads:
+        // eventNos[heroineRommListIdx[0]].
+        // Therefore, write the mapped event into that exact eventNos slot.
         private static bool StartCallbackPrefix(object __instance)
         {
             try
@@ -132,25 +131,42 @@ namespace HS2EventMapUnlock
                     return true;
 
                 int forcedEventNo = GetMappedEventNo(mapNo);
+                if (forcedEventNo < 0)
+                {
+                    Log("CALLBACK_SKIP invalid mapped event; mapNo=" + mapNo);
+                    return true;
+                }
+
                 object lobbyManager = Read(__instance, "lm");
                 object eventNos = Read(lobbyManager, "eventNos");
                 object roomIndexes = Read(lobbyManager, "heroineRommListIdx");
 
+                int roomIndex;
+                bool indexRead = TryGetIntElement(roomIndexes, 0, out roomIndex);
+
                 Log("TARGET_START_CALLBACK mapNo=" + mapNo +
                     " mappedEventNo=" + forcedEventNo +
+                    " roomIndexes=" + DescribeValue(roomIndexes) +
                     " eventNosBefore=" + DescribeValue(eventNos) +
-                    " roomIndexes=" + DescribeValue(roomIndexes));
+                    " roomIndexRead=" + indexRead +
+                    " targetEventIndex=" + (indexRead ? roomIndex.ToString() : "unavailable"));
 
-                bool changed = TrySetArrayElement(eventNos, 0, forcedEventNo);
+                if (!indexRead || roomIndex < 0)
+                {
+                    Log("DIRECT_EVENT_OVERRIDE_SKIP invalid heroineRommListIdx[0]; original callback will continue.");
+                    return true;
+                }
+
+                bool changed = TrySetArrayElement(eventNos, roomIndex, forcedEventNo);
 
                 Log("DIRECT_EVENT_OVERRIDE mapNo=" + mapNo +
                     " eventNo=" + forcedEventNo +
+                    " targetIndex=" + roomIndex +
                     " changed=" + changed +
-                    " eventNosAfter=" + DescribeValue(eventNos) +
-                    " roomIndexesAfter=" + DescribeValue(roomIndexes));
+                    " eventNosAfter=" + DescribeValue(eventNos));
 
                 // Do not suppress the original game callback.
-                // Do not change heroineRommListIdx, game dictionaries, or save data.
+                // Do not modify heroineRommListIdx, game dictionaries, or save data.
             }
             catch (Exception e)
             {
@@ -187,8 +203,7 @@ namespace HS2EventMapUnlock
 
         private static int GetMappedEventNo(int mapNo)
         {
-            // Confirmed from infoEventContentDic/goToFemaleMaps observations:
-            // event 29 -> map 100; 28 -> 101; 31 -> 102; 30 -> 103.
+            // Confirmed mapping from the observed infoEventContentDic/goToFemaleMaps data.
             switch (mapNo)
             {
                 case 100: return 29;
@@ -199,12 +214,52 @@ namespace HS2EventMapUnlock
             }
         }
 
+        private static bool TryGetIntElement(object collection, int index, out int value)
+        {
+            value = -1;
+
+            try
+            {
+                if (collection == null || index < 0)
+                    return false;
+
+                Array array = collection as Array;
+                if (array != null)
+                {
+                    if (index >= array.Length)
+                        return false;
+
+                    value = Convert.ToInt32(array.GetValue(index));
+                    return true;
+                }
+
+                IList list = collection as IList;
+                if (list != null)
+                {
+                    if (index >= list.Count)
+                        return false;
+
+                    value = Convert.ToInt32(list[index]);
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                Log("ROOM_INDEX_READ_ERROR " + e);
+            }
+
+            return false;
+        }
+
         private static bool TrySetArrayElement(object collection, int index, int value)
         {
             try
             {
+                if (collection == null || index < 0)
+                    return false;
+
                 Array array = collection as Array;
-                if (array != null && index >= 0 && index < array.Length)
+                if (array != null && index < array.Length)
                 {
                     Type elementType = array.GetType().GetElementType();
                     array.SetValue(Convert.ChangeType(value, elementType), index);
@@ -212,7 +267,7 @@ namespace HS2EventMapUnlock
                 }
 
                 IList list = collection as IList;
-                if (list != null && index >= 0 && index < list.Count)
+                if (list != null && index < list.Count)
                 {
                     list[index] = value;
                     return true;
@@ -346,7 +401,7 @@ namespace HS2EventMapUnlock
         private static void Log(string message)
         {
             if (Instance != null)
-                Instance.Logger.LogInfo("[HS2EMU_400] " + message);
+                Instance.Logger.LogInfo("[HS2EMU_410] " + message);
         }
     }
 }
