@@ -8,7 +8,7 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.6.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.7.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
@@ -19,7 +19,7 @@ namespace HS2EventMapUnlock
         private void Start()
         {
             Instance = this;
-            Log("START 3.6.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
+            Log("START 3.7.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
             try
             {
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
@@ -164,30 +164,44 @@ namespace HS2EventMapUnlock
                 Type managerType = AccessTools.TypeByName("Manager.LobbySceneManager");
                 if (managerType == null)
                 {
-                    Log("EVENT_STATE_TRACE_SKIPPED Manager.LobbySceneManager not found");
+                    Log("EVENT_STATE_TRACE_SKIPPED Manager.LobbySceneManager type not found");
                     return;
                 }
 
-                FieldInfo eventNosField = AccessTools.Field(managerType, "eventNos");
-                FieldInfo roomIndexesField = AccessTools.Field(managerType, "heroineRommListIdx");
+                // The runtime fields are readable through the captured LobbySceneManager
+                // instance, but they are not declared directly on the type returned by
+                // TypeByName. Walk the complete inheritance chain to locate their owners.
+                object managerInstance = GetSingleton("Manager.LobbySceneManager");
+                Type scanType = managerInstance == null ? managerType : managerInstance.GetType();
+                FieldInfo eventNosField = FindFieldInHierarchy(scanType, "eventNos");
+                FieldInfo roomIndexesField = FindFieldInHierarchy(scanType, "heroineRommListIdx");
                 if (eventNosField == null || roomIndexesField == null)
                 {
-                    Log("EVENT_STATE_TRACE_SKIPPED fields missing eventNos=" + (eventNosField != null) +
-                        " heroineRommListIdx=" + (roomIndexesField != null));
+                    Log("EVENT_STATE_TRACE_SKIPPED hierarchy fields missing eventNos=" + (eventNosField != null) +
+                        " heroineRommListIdx=" + (roomIndexesField != null) +
+                        " managerType=" + managerType.FullName +
+                        " scanType=" + scanType.FullName +
+                        " singletonAvailable=" + (managerInstance != null));
                     return;
                 }
 
                 int eventToken = eventNosField.MetadataToken;
                 int roomToken = roomIndexesField.MetadataToken;
-
-                // Only inspect methods declared on LobbySceneManager. This avoids a
-                // broad Assembly-CSharp scan and keeps the diagnostic startup cost low.
-                MethodInfo[] methods = managerType.GetMethods(BindingFlags.Instance | BindingFlags.Static |
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
                 int patched = 0;
                 int scanned = 0;
-                for (int m = 0; m < methods.Length; m++)
+                List<Type> hierarchy = new List<Type>();
+                for (Type t = scanType; t != null; t = t.BaseType)
+                    hierarchy.Add(t);
+
+                // Scan declared methods on every class in the inheritance chain. This
+                // catches methods implemented by a base class as well as the concrete manager.
+                for (int tIndex = 0; tIndex < hierarchy.Count; tIndex++)
                 {
+                    Type owner = hierarchy[tIndex];
+                    MethodInfo[] methods = owner.GetMethods(BindingFlags.Instance | BindingFlags.Static |
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    for (int m = 0; m < methods.Length; m++)
+                    {
                         MethodInfo method = methods[m];
                         if (method == null || method.IsAbstract || method.ContainsGenericParameters) continue;
                         if (method.Name == "StartCallbackPostfix" || method.Name == "StartCallbackPrefix" ||
@@ -219,9 +233,15 @@ namespace HS2EventMapUnlock
                         {
                             Log("EVENT_STATE_TRACE_HOOK_FAILED method=" + method + " error=" + patchError.Message);
                         }
+                    }
                 }
 
-                Log("EVENT_STATE_TRACE_READY managerMethods=" + methods.Length + " scannedMethods=" + scanned + " patchedMethods=" + patched +
+                Log("EVENT_STATE_TRACE_READY hierarchyTypes=" + hierarchy.Count +
+                    " scannedMethods=" + scanned + " patchedMethods=" + patched +
+                    " scanType=" + scanType.FullName +
+                    " singletonAvailable=" + (managerInstance != null) +
+                    " eventNosOwner=" + eventNosField.DeclaringType.FullName +
+                    " roomIndexesOwner=" + roomIndexesField.DeclaringType.FullName +
                     " eventNosToken=0x" + eventToken.ToString("X8") +
                     " heroineRommListIdxToken=0x" + roomToken.ToString("X8"));
             }
@@ -229,6 +249,18 @@ namespace HS2EventMapUnlock
             {
                 Log("EVENT_STATE_TRACE_ERROR " + e);
             }
+        }
+
+        private static FieldInfo FindFieldInHierarchy(Type type, string fieldName)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static |
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            for (Type t = type; t != null; t = t.BaseType)
+            {
+                FieldInfo field = t.GetField(fieldName, flags);
+                if (field != null) return field;
+            }
+            return null;
         }
 
         private static bool ContainsMetadataToken(byte[] il, int token)
@@ -633,7 +665,7 @@ namespace HS2EventMapUnlock
 
         private static void Log(string message)
         {
-            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_360] " + message);
+            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_370] " + message);
         }
     }
 }
