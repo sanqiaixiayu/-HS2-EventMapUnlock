@@ -571,6 +571,46 @@ namespace HS2EventMapUnlock
             catch { return null; }
         }
 
+        // Log every room/heroine slot and the event number selected through eventNos.
+        // heroineRommListIdx stores indexes into eventNos; it is not an array of event numbers.
+        private static void LogEventSlots(object eventNos, object roomIndexes)
+        {
+            try
+            {
+                int count = 0;
+                Array roomArray = roomIndexes as Array;
+                IList roomList = roomIndexes as IList;
+
+                if (roomArray != null)
+                    count = roomArray.Length;
+                else if (roomList != null)
+                    count = roomList.Count;
+                else
+                {
+                    Log("LOBBY_EVENT_SLOTS_UNAVAILABLE roomIndexes=" +
+                        DescribeValue(roomIndexes));
+                    return;
+                }
+
+                for (int i = 0; i < count && i < 80; i++)
+                {
+                    int eventIndex = ToInt(GetItem(roomIndexes, i), -1);
+                    object eventNo = eventIndex >= 0
+                        ? GetItem(eventNos, eventIndex)
+                        : null;
+
+                    Log("LOBBY_EVENT_SLOT slot=" + i +
+                        " heroineRommListIdx=" + eventIndex +
+                        " eventNo=" +
+                        (eventNo == null ? "<none>" : DescribeValue(eventNo)));
+                }
+            }
+            catch (Exception e)
+            {
+                Log("LOBBY_EVENT_SLOTS_ERROR " + e);
+            }
+        }
+
         // In the inspected runtime, heroineRommListIdx is Int32[], not Int32[][].
         // Its first value is the index used to read eventNos.
         private static string GetInitialEventNo(object eventNos, object roomIndexes)
