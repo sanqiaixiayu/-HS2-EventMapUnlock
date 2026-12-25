@@ -8,18 +8,20 @@ using HarmonyLib;
 
 namespace HS2EventMapUnlock
 {
-    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.7.0")]
+    [BepInPlugin("com.sanqiaixiayu.hs2.eventmapunlock", "HS2 Event Map Unlock", "3.8.0")]
     [BepInProcess("HoneySelect2")]
     public sealed class EventMapUnlockPlugin : BaseUnityPlugin
     {
         private static EventMapUnlockPlugin Instance;
+        private static object CurrentLobbyManager;
+        private static bool EventStateScanDone;
         private Harmony harmony;
         private static readonly int[] TargetMaps = { 100, 101, 102, 103 };
 
         private void Start()
         {
             Instance = this;
-            Log("START 3.7.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
+            Log("START 3.8.0; unlocks target map UI, observes callback state, and traces event-state field references without changing game event data.");
             try
             {
                 Type rowType = AccessTools.TypeByName("LobbyMapSelectInfoComponent");
@@ -56,7 +58,9 @@ namespace HS2EventMapUnlock
                     }
                 }
 
-                PatchEventStateWriters();
+                // LobbySceneManager is created later by the game. Event-state tracing is deferred
+                // until the actual manager instance is captured from the start callback closure.
+                Log("EVENT_STATE_TRACE_DEFERRED waiting for LobbySceneManager instance from callback.");
                 PatchGeneralEventDiagnostic();
             }
             catch (Exception e) { Log("INIT_ERROR " + e); }
@@ -111,6 +115,8 @@ namespace HS2EventMapUnlock
                 if (!IsTarget(mapNo)) return true;
 
                 object lm = Read(__instance, "lm");
+                CurrentLobbyManager = lm;
+                if (Instance != null) Instance.PatchEventStateWriters(lm);
                 object eventNos = Read(lm, "eventNos");
                 object roomIndexes = Read(lm, "heroineRommListIdx");
                 object heroines = Read(lm, "heroines");
@@ -123,6 +129,7 @@ namespace HS2EventMapUnlock
                 Log("SELECTED_MAPINFO " + DescribeFields(info, "No", "AssetBundleName", "AssetName", "ThumbnailAsset"));
                 Log("LOBBY_EVENTNOS " + DescribeValue(eventNos));
                 Log("LOBBY_HEROINE_ROOM_INDEXES " + DescribeValue(roomIndexes));
+                LogEventSlots(eventNos, roomIndexes);
                 Log("LOBBY_INITIAL_EVENTNO " + initialEvent);
                 Log("LOBBY_HEROINES " + DescribeHeroineList(heroines));
 
@@ -143,7 +150,8 @@ namespace HS2EventMapUnlock
                 object gameInfo2 = InvokeGetter(heroine0, "get_gameinfo2");
                 if (gameInfo2 == null) gameInfo2 = Read(heroine0, "gameinfo2");
                 Log("FIRST_HEROINE " + DescribeHeroine(heroine0));
-                Log("FIRST_HEROINE_GAMEINFO2 " + DescribeFields(gameInfo2, "hCount", "escapeFlag", "nowDrawState", "isVirgin", "isAnalVirgin"));
+                Log("FIRST_HEROINE_GAMEINFO2 " + DescribeAllFields(gameInfo2));
+                DumpAllHeroineGameInfo(heroines);
                 Log("START_CALLBACK_PASS_THROUGH mapNo=" + mapNo + "; original scene-loading callback will continue.");
             }
             catch (Exception e)
@@ -157,56 +165,62 @@ namespace HS2EventMapUnlock
         // Trace methods in Assembly-CSharp that directly reference the two event-selection
         // fields. This is deliberately narrower than the old whole-assembly semantic scan:
         // only exact metadata tokens for eventNos / heroineRommListIdx are searched.
-        private void PatchEventStateWriters()
+        private void PatchEventStateWriters(object managerInstance)
         {
+            if (EventStateScanDone) return;
             try
             {
-                Type managerType = AccessTools.TypeByName("Manager.LobbySceneManager");
-                if (managerType == null)
+                if (managerInstance == null)
                 {
-                    Log("EVENT_STATE_TRACE_SKIPPED Manager.LobbySceneManager type not found");
+                    Log("EVENT_STATE_TRACE_SKIPPED callback manager instance is null.");
                     return;
                 }
 
-                // The runtime fields are readable through the captured LobbySceneManager
-                // instance, but they are not declared directly on the type returned by
-                // TypeByName. Walk the complete inheritance chain to locate their owners.
-                object managerInstance = GetSingleton("Manager.LobbySceneManager");
-                Type scanType = managerInstance == null ? managerType : managerInstance.GetType();
+                Type scanType = managerInstance.GetType();
                 FieldInfo eventNosField = FindFieldInHierarchy(scanType, "eventNos");
                 FieldInfo roomIndexesField = FindFieldInHierarchy(scanType, "heroineRommListIdx");
                 if (eventNosField == null || roomIndexesField == null)
                 {
-                    Log("EVENT_STATE_TRACE_SKIPPED hierarchy fields missing eventNos=" + (eventNosField != null) +
+                    Log("EVENT_STATE_TRACE_SKIPPED runtime fields missing eventNos=" + (eventNosField != null) +
                         " heroineRommListIdx=" + (roomIndexesField != null) +
-                        " managerType=" + managerType.FullName +
-                        " scanType=" + scanType.FullName +
-                        " singletonAvailable=" + (managerInstance != null));
+                        " scanType=" + scanType.FullName);
                     return;
                 }
 
                 int eventToken = eventNosField.MetadataToken;
                 int roomToken = roomIndexesField.MetadataToken;
-                int patched = 0;
-                int scanned = 0;
-                List<Type> hierarchy = new List<Type>();
-                for (Type t = scanType; t != null; t = t.BaseType)
-                    hierarchy.Add(t);
-
-                // Scan declared methods on every class in the inheritance chain. This
-                // catches methods implemented by a base class as well as the concrete manager.
-                for (int tIndex = 0; tIndex < hierarchy.Count; tIndex++)
+                Assembly gameAssembly = scanType.Assembly;
+                Type[] types;
+                try { types = gameAssembly.GetTypes(); }
+                catch (ReflectionTypeLoadException e)
                 {
-                    Type owner = hierarchy[tIndex];
-                    MethodInfo[] methods = owner.GetMethods(BindingFlags.Instance | BindingFlags.Static |
-                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-                    for (int m = 0; m < methods.Length; m++)
-                    {
-                        MethodInfo method = methods[m];
-                        if (method == null || method.IsAbstract || method.ContainsGenericParameters) continue;
-                        if (method.Name == "StartCallbackPostfix" || method.Name == "StartCallbackPrefix" ||
-                            method.Name == "EventStateReferencePostfix") continue;
+                    types = e.Types;
+                    Log("EVENT_STATE_PARTIAL_TYPE_LOAD loaderExceptions=" +
+                        (e.LoaderExceptions == null ? 0 : e.LoaderExceptions.Length));
+                }
 
+                int scanned = 0;
+                int candidates = 0;
+                int patched = 0;
+                int failed = 0;
+                HashSet<string> seen = new HashSet<string>();
+                for (int ti = 0; ti < types.Length; ti++)
+                {
+                    Type owner = types[ti];
+                    if (owner == null) continue;
+                    MethodInfo[] methods;
+                    try
+                    {
+                        methods = owner.GetMethods(BindingFlags.Instance | BindingFlags.Static |
+                            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                    }
+                    catch { continue; }
+
+                    for (int mi = 0; mi < methods.Length; mi++)
+                    {
+                        MethodInfo method = methods[mi];
+                        if (method == null || method.IsAbstract || method.ContainsGenericParameters) continue;
+                        if (method.DeclaringType == typeof(EventMapUnlockPlugin)) continue;
                         byte[] il = null;
                         try
                         {
@@ -217,29 +231,35 @@ namespace HS2EventMapUnlock
                         if (il == null || il.Length < 5) continue;
                         scanned++;
 
-                        bool referencesEventNos = ContainsMetadataToken(il, eventToken);
-                        bool referencesRoomIndexes = ContainsMetadataToken(il, roomToken);
-                        if (!referencesEventNos && !referencesRoomIndexes) continue;
+                        bool refsEvents = ContainsMetadataToken(il, eventToken);
+                        bool refsRooms = ContainsMetadataToken(il, roomToken);
+                        if (!refsEvents && !refsRooms) continue;
+                        string key = method.Module.ModuleVersionId.ToString() + ":" + method.MetadataToken;
+                        if (!seen.Add(key)) continue;
+                        candidates++;
 
                         try
                         {
-                            harmony.Patch(method, postfix: new HarmonyMethod(
-                                typeof(EventMapUnlockPlugin).GetMethod("EventStateReferencePostfix", BindingFlags.Static | BindingFlags.NonPublic)));
+                            harmony.Patch(method,
+                                prefix: new HarmonyMethod(typeof(EventMapUnlockPlugin).GetMethod("EventStateReferencePrefix", BindingFlags.Static | BindingFlags.NonPublic)),
+                                postfix: new HarmonyMethod(typeof(EventMapUnlockPlugin).GetMethod("EventStateReferencePostfix", BindingFlags.Static | BindingFlags.NonPublic)));
                             patched++;
                             Log("EVENT_STATE_TRACE_HOOK method=" + method.DeclaringType.FullName + "." + method.Name +
-                                " eventNosRef=" + referencesEventNos + " heroineRommListIdxRef=" + referencesRoomIndexes);
+                                " eventNosRef=" + refsEvents + " heroineRommListIdxRef=" + refsRooms);
                         }
                         catch (Exception patchError)
                         {
+                            failed++;
                             Log("EVENT_STATE_TRACE_HOOK_FAILED method=" + method + " error=" + patchError.Message);
                         }
                     }
                 }
 
-                Log("EVENT_STATE_TRACE_READY hierarchyTypes=" + hierarchy.Count +
-                    " scannedMethods=" + scanned + " patchedMethods=" + patched +
-                    " scanType=" + scanType.FullName +
-                    " singletonAvailable=" + (managerInstance != null) +
+                EventStateScanDone = true;
+                Log("EVENT_STATE_TRACE_READY scanType=" + scanType.FullName +
+                    " assembly=" + gameAssembly.GetName().Name +
+                    " scannedMethods=" + scanned + " candidates=" + candidates +
+                    " patchedMethods=" + patched + " failed=" + failed +
                     " eventNosOwner=" + eventNosField.DeclaringType.FullName +
                     " roomIndexesOwner=" + roomIndexesField.DeclaringType.FullName +
                     " eventNosToken=0x" + eventToken.ToString("X8") +
@@ -276,30 +296,93 @@ namespace HS2EventMapUnlock
             return false;
         }
 
+        private static void EventStateReferencePrefix(object __instance, MethodBase __originalMethod, object[] __args)
+        {
+            try
+            {
+                object manager = ResolveLobbyManager(__instance, __args);
+                Log("EVENT_STATE_BEFORE method=" + __originalMethod.DeclaringType.FullName + "." +
+                    __originalMethod.Name + " instanceType=" + (__instance == null ? "null" : __instance.GetType().FullName) +
+                    " eventNos=" + DescribeValue(Read(manager, "eventNos")) +
+                    " heroineRommListIdx=" + DescribeValue(Read(manager, "heroineRommListIdx")));
+            }
+            catch (Exception e) { Log("EVENT_STATE_BEFORE_ERROR " + e.Message); }
+        }
+
+        private static object ResolveLobbyManager(object instance, object[] args)
+        {
+            if (instance != null && FindFieldInHierarchy(instance.GetType(), "eventNos") != null)
+                return instance;
+            if (args != null)
+            {
+                for (int i = 0; i < args.Length; i++)
+                {
+                    object candidate = args[i];
+                    if (candidate != null && FindFieldInHierarchy(candidate.GetType(), "eventNos") != null)
+                        return candidate;
+                }
+            }
+            return CurrentLobbyManager;
+        }
+
         private static void EventStateReferencePostfix(object __instance, MethodBase __originalMethod, object[] __args)
         {
             try
             {
-                object manager = __instance != null &&
-                    __instance.GetType().FullName == "Manager.LobbySceneManager"
-                    ? __instance : GetSingleton("Manager.LobbySceneManager");
-                if (manager == null)
+                object manager = ResolveLobbyManager(__instance, __args);
+                if (__instance != null && FindFieldInHierarchy(__instance.GetType(), "eventNos") != null)
+                    manager = __instance;
+                if (manager == null && __args != null)
                 {
-                    Log("EVENT_STATE_AFTER method=" + __originalMethod + " manager=null");
-                    return;
+                    for (int i = 0; i < __args.Length; i++)
+                    {
+                        object candidate = __args[i];
+                        if (candidate != null && FindFieldInHierarchy(candidate.GetType(), "eventNos") != null)
+                        {
+                            manager = candidate;
+                            break;
+                        }
+                    }
                 }
+                if (manager == null) manager = CurrentLobbyManager;
 
                 List<string> args = new List<string>();
                 if (__args != null)
-                    for (int i = 0; i < __args.Length && i < 8; i++)
+                    for (int i = 0; i < __args.Length && i < 12; i++)
                         args.Add(i + "=" + DescribeValue(__args[i]));
 
                 Log("EVENT_STATE_AFTER method=" + __originalMethod.DeclaringType.FullName + "." +
-                    __originalMethod.Name + " args=[" + string.Join(", ", args.ToArray()) + "]" +
+                    __originalMethod.Name + " instanceType=" + (__instance == null ? "null" : __instance.GetType().FullName) +
+                    " args=[" + string.Join(", ", args.ToArray()) + "]" +
                     " eventNos=" + DescribeValue(Read(manager, "eventNos")) +
                     " heroineRommListIdx=" + DescribeValue(Read(manager, "heroineRommListIdx")));
             }
-            catch (Exception e) { Log("EVENT_STATE_AFTER_ERROR " + e.Message); }
+            catch (Exception e) { Log("EVENT_STATE_AFTER_ERROR " + e); }
+        }
+
+        private static void DumpAllHeroineGameInfo(object heroines)
+        {
+            try
+            {
+                IEnumerable items = heroines as IEnumerable;
+                if (items == null || heroines is string)
+                {
+                    Log("HEROINE_GAMEINFO_DUMP unavailable heroines=" + DescribeValue(heroines));
+                    return;
+                }
+                int index = 0;
+                foreach (object heroine in items)
+                {
+                    object info = InvokeGetter(heroine, "get_gameinfo2");
+                    if (info == null) info = Read(heroine, "gameinfo2");
+                    Log("HEROINE_GAMEINFO index=" + index + " heroine=" + DescribeHeroine(heroine) +
+                        " gameinfo2=" + DescribeAllFields(info));
+                    if (info != null) ProbeGeneralEventNumbers(info);
+                    index++;
+                    if (index >= 80) break;
+                }
+            }
+            catch (Exception e) { Log("HEROINE_GAMEINFO_DUMP_ERROR " + e); }
         }
 
         private static void StartCallbackPostfix(object __instance)
@@ -393,7 +476,7 @@ namespace HS2EventMapUnlock
                     int eventId = ToInt(entry.Key, -1);
                     object param = entry.Value;
                     object allowedMaps = Read(param, "goToFemaleMaps");
-                    bool relevant = eventId == currentEventNo;
+                    bool relevant = eventId == currentEventNo || eventId == 32;
                     for (int i = 0; i < TargetMaps.Length && !relevant; i++)
                         relevant = ContainsInt(allowedMaps, TargetMaps[i]);
 
@@ -665,7 +748,7 @@ namespace HS2EventMapUnlock
 
         private static void Log(string message)
         {
-            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_370] " + message);
+            if (Instance != null) Instance.Logger.LogInfo("[HS2EMU_380] " + message);
         }
     }
 }
